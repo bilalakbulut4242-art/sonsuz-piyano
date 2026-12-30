@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Sonsuz Piyano</title>
+<meta name="claude:search" content="Sonsuz Piyano, Türkçe bir piyano karoları (piano tiles) oyunu. Düşen siyah karolara dokunarak melodi çalınır. Seviyeler sonsuzdur ve her seviyede yeni bir melodi üretilir.">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#141034;color:#fff;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
+canvas{display:block;width:100%;height:100%}
+.screen{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:14px;padding:20px;box-sizing:border-box;text-align:center;background:rgba(18,12,48,.82);overflow-y:auto}
+.screen[hidden]{display:none}
+h1{margin:0;font-size:clamp(34px,10vw,62px);background:linear-gradient(90deg,#6ee7ff,#ff7ad9,#ffd94a);-webkit-background-clip:text;background-clip:text;color:transparent}
+h2{margin:0;font-size:30px;color:#ffd94a}
+p{margin:0;font-weight:600;line-height:1.5}
+button{font:inherit;font-weight:800;font-size:18px;border:0;border-radius:40px;padding:13px 34px;color:#1b1340;background:linear-gradient(90deg,#6ee7ff,#ff9be3);cursor:pointer;touch-action:manipulation}
+button.alt{background:#fff}
+#mute{position:fixed;right:10px;bottom:max(10px,env(safe-area-inset-bottom));font-size:13px;padding:8px 14px;opacity:.85}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="screen" id="menu">
+  <h1>SONSUZ PİYANO</h1>
+  <p>Her seviyede yeni bir melodi 🎹</p>
+  <p id="info"></p>
+  <button id="play">OYNA</button>
+  <button class="alt" id="first">1. seviyeden başla</button>
+  <p>Siyah karolara sırayla dokun.<br>Bilgisayarda: D F J K tuşları<br>3 canın var.</p>
+</div>
+<div class="screen" id="win" hidden>
+  <h2 id="winT"></h2><p id="winS"></p>
+  <button id="next">Sıradaki şarkı</button>
+  <button class="alt home">Ana ekran</button>
+</div>
+<div class="screen" id="lose" hidden>
+  <h2>Bitti!</h2><p id="loseS"></p>
+  <button id="retry">Tekrar dene</button>
+  <button class="alt home">Ana ekran</button>
+</div>
+<button class="alt" id="mute">Ses: Açık</button>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d');
+let save={level:1,best:1,score:0,mute:false};
+try{Object.assign(save,JSON.parse(localStorage.getItem('piyano-v1'))||{})}catch(e){}
+const persist=()=>{try{localStorage.setItem('piyano-v1',JSON.stringify(save))}catch(e){}};
+
+/* ---------- songs: every level number makes its own melody ---------- */
+function rng(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const A=['Mavi','Altın','Gizli','Yıldızlı','Neşeli','Sessiz','Pembe','Uçan','Küçük','Büyülü','Gümüş','Rüzgârlı','Tatlı','Uzak','Parlak','Masal'];
+const B=['Deniz','Bahçe','Yağmur','Gece','Sabah','Orman','Rüya','Kuş','Yol','Ada','Bulut','Işık','Nehir','Dağ','Köy','Bahar'];
+/* every level is faster than the one before; after 20 the steps shrink so it stays playable */
+const speedOf=lv=>lv<=20?2.2+(lv-1)*.22:8-(8-6.38)*Math.exp(-(lv-20)/30);
+const hizText=lv=>'Hız x'+(speedOf(lv)/speedOf(1)).toFixed(2);
+function makeSong(lv){
+  const r=rng(lv*7919+13),pick=a=>a[r()*a.length|0];
+  const minor=r()<.4,root=57+(r()*8|0),scale=minor?[0,2,3,5,7,8,10]:[0,2,4,5,7,9,11];
+  const prog=pick(minor?[[0,5,2,6],[0,3,4,0],[0,5,6,4],[0,6,5,6]]:[[0,4,5,3],[0,5,3,4],[0,3,4,0],[5,3,0,4]]);
+  const note=d=>root+12*Math.floor(d/7)+scale[((d%7)+7)%7];
+  const phrase=chord=>{ /* 8 notes over one chord */
+    let d=chord+7+pick([0,2,4]);const out=[];
+    for(let i=0;i<8;i++){
+      if(i%4===0)d=chord+7+pick([0,2,4]);else d+=pick([-2,-1,-1,1,1,2,0]);
+      d=Math.max(4,Math.min(16,d));out.push(d);
+    }
+    return out;
+  };
+  const a=prog.map(phrase),b=[...prog].reverse().map(phrase);
+  const parts=[[a,prog],[a,prog],[b,[...prog].reverse()],[a,prog]];
+  const len=Math.min(160,40+lv*6),notes=[];
+  let lane=r()*4|0;
+  for(let p=0;notes.length<len;p++){
+    const [ph,ch]=parts[p%4];
+    ph.forEach((bar,k)=>bar.forEach((d,i)=>{
+      if(notes.length>=len)return;
+      lane=(lane+1+(r()*3|0))%4;
+      notes.push({m:note(d)+12,lane,bass:i%4===0?note(ch[k])-12:0,chord:i===0?[note(ch[k]),note(ch[k]+2),note(ch[k]+4)]:null});
+    }));
+  }
+  notes[notes.length-1].m=root+12;
+  const i=(lv-1)%256,name=A[(i*5+3)%16]+' '+B[(i*3+(i>>4)+1)%16]+(lv>256?' '+Math.ceil(lv/256):'');
+  return {name,notes,speed:speedOf(lv),hue:(lv*47)%360};
+}
+
+/* ---------- sound ---------- */
+let ac=null,out=null;
+function audio(){
+  if(!ac){ac=new (window.AudioContext||window.webkitAudioContext)();const comp=ac.createDynamicsCompressor();out=ac.createGain();out.gain.value=.8;out.connect(comp).connect(ac.destination)}
+  if(ac.state==='suspended')ac.resume();
+}
+function tone(midi,vol,dur){
+  if(save.mute||!ac)return;
+  const t=ac.currentTime,f=440*Math.pow(2,(midi-69)/12);
+  [[1,1,'triangle'],[2,.35,'sine'],[3,.12,'sine']].forEach(([h,v,type])=>{
+    const o=ac.createOscillator(),gn=ac.createGain();o.type=type;o.frequency.value=f*h;
+    gn.gain.setValueAtTime(0,t);gn.gain.linearRampToValueAtTime(vol*v,t+.006);gn.gain.exponentialRampToValueAtTime(.0008,t+dur/h**.5);
+    o.connect(gn).connect(out);o.start(t);o.stop(t+dur+.05);
+  });
+}
+const play=n=>{tone(n.m,.32,1.3);if(n.bass)tone(n.bass,.2,1.5);if(n.chord)n.chord.forEach(m=>tone(m,.06,1.8))};
+
+/* ---------- game ---------- */
+let W=0,H=0,S=null,state='menu',idx=0,scroll=0,lives=3,score=0,combo=0,flash=[],parts=[],wrong=null,time=0;
+function resize(){const r=Math.min(2,devicePixelRatio||1);cv.width=innerWidth*r;cv.height=innerHeight*r;g.setTransform(r,0,0,r,0,0);W=innerWidth;H=innerHeight}
+addEventListener('resize',resize);resize();
+const boardW=()=>Math.min(W,520),left=()=>(W-boardW())/2,colW=()=>boardW()/4,tileH=()=>Math.max(120,H*.24),hitY=()=>H*.78;
+/* half-finished level, so leaving the game loses nothing */
+function keep(){
+  if(state==='play'||state==='ready')save.run={level:save.level,idx,lives,score};
+  else if(state!=='menu')delete save.run;
+  persist();
+}
+const saved=()=>save.run&&save.run.level===save.level&&save.run.lives>0?save.run:null;
+/* bottom edge of tile i on screen */
+const bottom=i=>hitY()+(scroll-i)*tileH();
+function show(id){for(const s of ['menu','win','lose'])$(s).hidden=s!==id}
+function menu(){state='menu';S=makeSong(save.level);show('menu');$('info').textContent=`Seviye ${save.level} · ${S.name} · En yüksek: ${save.best}`;idx=0;scroll=-.3;
+  const k=saved();$('play').textContent=k?'DEVAM ET':'OYNA';if(k)$('info').textContent=`Seviye ${save.level} · ${S.name} · ${k.idx}/${S.notes.length} nota · ${k.lives} can`}
+function start(){audio();S=makeSong(save.level);state='ready';idx=0;scroll=0;lives=3;score=0;combo=0;flash=[];parts=[];wrong=null;
+  const k=saved();if(k){idx=scroll=k.idx;lives=k.lives;score=k.score}
+  show(null);keep()}
+function mistake(lane){
+  lives--;combo=0;wrong={lane,t:.5};tone(34,.4,.6);tone(35,.3,.6);
+  if(navigator.vibrate)navigator.vibrate(120);
+  if(lives<=0){state='lose';$('loseS').textContent=`Seviye ${save.level} · ${idx}/${S.notes.length} nota · ${score} puan`;setTimeout(()=>{if(state==='lose')show('lose')},600)}
+}
+function advance(n){
+  const x=left()+colW()*(n.lane+.5),y=Math.min(H-20,bottom(idx)-tileH()/2);
+  flash.push({i:idx,lane:n.lane,t:.3});
+  for(let k=0;k<14;k++){const a=Math.random()*6.28,v=80+Math.random()*220;parts.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v-100,t:.6,c:`hsl(${S.hue+Math.random()*90},95%,70%)`})}
+  idx++;combo++;score+=10+Math.min(20,combo>>2);
+  if(idx>=S.notes.length){
+    state='win';const done=save.level,stars='★'.repeat(lives)+'☆'.repeat(3-lives);
+    save.level++;save.best=Math.max(save.best,save.level);save.score+=score;persist();
+    $('winT').textContent=`Seviye ${done} tamam! ${stars}`;$('winS').textContent=`${score} puan · Sıradaki: ${makeSong(save.level).name} · ${hizText(save.level)}`;
+    setTimeout(()=>{if(state==='win')show('win')},700);
+  }
+}
+function tapLane(lane){
+  if(state!=='ready'&&state!=='play')return;
+  audio();const n=S.notes[idx];
+  if(bottom(idx)<10)return;              /* next tile not visible yet */
+  if(lane===n.lane){state='play';play(n);advance(n)}else mistake(lane);
+  keep();
+}
+function update(dt){
+  time+=dt;
+  if(state==='menu')scroll+=dt*.8;
+  if(state==='play'){
+    const ramp=1+.08*idx/S.notes.length;
+    let v=S.speed*ramp;
+    /* catch up when the player is faster than the scroll */
+    const lag=idx-scroll;if(lag>1.2)v+=(lag-1.2)*7;
+    scroll+=v*dt;
+    if(bottom(idx)-tileH()>H){mistake(S.notes[idx].lane);if(state==='play'){flash.push({i:-9,lane:S.notes[idx].lane,t:.3});idx++;if(idx>=S.notes.length){idx--;advance(S.notes[idx])}}
+      keep();}
+  }
+  if(state==='menu'&&S&&scroll>S.notes.length)scroll=0;
+  for(const f of flash)f.t-=dt;flash=flash.filter(f=>f.t>0);
+  for(const p of parts){p.t-=dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=500*dt}parts=parts.filter(p=>p.t>0);
+  if(wrong){wrong.t-=dt;if(wrong.t<=0)wrong=null}
+}
+function rr(x,y,w,h,r){g.beginPath();g.roundRect?g.roundRect(x,y,w,h,r):g.rect(x,y,w,h)}
+function draw(){
+  const hue=S?S.hue:250,bg=g.createLinearGradient(0,0,0,H);
+  bg.addColorStop(0,`hsl(${hue},60%,22%)`);bg.addColorStop(1,`hsl(${(hue+70)%360},65%,45%)`);
+  g.fillStyle=bg;g.fillRect(0,0,W,H);
+  for(let i=0;i<24;i++){const x=(i*173)%W,y=(i*97+time*(12+i%5*8))%H;g.fillStyle='rgba(255,255,255,.14)';g.beginPath();g.arc(x,y,2+i%4,0,7);g.fill()}
+  const L=left(),C=colW(),T=tileH();
+  g.fillStyle='rgba(255,255,255,.93)';g.fillRect(L,0,C*4,H);
+  g.fillStyle='rgba(60,40,110,.25)';for(let i=0;i<=4;i++)g.fillRect(L+i*C-1,0,2,H);
+  g.fillStyle=`hsla(${hue},90%,60%,.35)`;g.fillRect(L,hitY()-3,C*4,6);
+  const from=Math.max(0,Math.floor(scroll+hitY()/T-H/T)-2),to=Math.min(S.notes.length,Math.ceil(scroll+hitY()/T)+2);
+  for(let i=from;i<to;i++){
+    const n=S.notes[i],y=bottom(i)-T,x=L+n.lane*C,done=state!=='menu'&&i<idx;
+    const gr=g.createLinearGradient(0,y,0,y+T);
+    if(done){gr.addColorStop(0,`hsla(${hue},80%,70%,.12)`);gr.addColorStop(1,`hsla(${hue},80%,60%,.4)`)}
+    else{gr.addColorStop(0,'#1d1740');gr.addColorStop(1,'#07050f')}
+    g.fillStyle=gr;rr(x+3,y+2,C-6,T-4,10);g.fill();
+    if(!done){g.fillStyle=`hsl(${(hue+40)%360},95%,65%)`;g.fillRect(x+12,y+T-16,C-24,5)}
+    if(i===idx&&state==='ready'){g.fillStyle='#fff';g.font='900 20px system-ui';g.textAlign='center';g.fillText(idx?'DEVAM':'BAŞLA',x+C/2,y+T/2)}
+  }
+  for(const f of flash)if(f.i>=0){g.fillStyle=`hsla(${hue+60},100%,65%,${f.t*2})`;rr(L+f.lane*C+3,bottom(f.i)-T,C-6,T,10);g.fill()}
+  if(wrong){g.fillStyle=`rgba(255,40,70,${wrong.t*1.4})`;g.fillRect(L+wrong.lane*C,0,C,H)}
+  for(const p of parts){g.globalAlpha=Math.min(1,p.t*2);g.fillStyle=p.c;g.beginPath();g.arc(p.x,p.y,4,0,7);g.fill()}g.globalAlpha=1;
+  if(state!=='menu'){
+    g.fillStyle='rgba(20,14,50,.88)';rr(L+8,8,C*4-16,66,14);g.fill();
+    g.fillStyle='#fff';g.textAlign='left';g.font='800 17px system-ui';g.fillText('Seviye '+(state==='win'?save.level-1:save.level),L+22,34);
+    g.font='600 14px system-ui';g.fillStyle='#cfc8ff';g.fillText(S.name+' · '+hizText(state==='win'?save.level-1:save.level),L+22,56);
+    g.textAlign='right';g.font='900 20px system-ui';g.fillStyle='#ffd94a';g.fillText(score,L+C*4-22,34);
+    g.font='18px system-ui';g.fillStyle='#ff6b8b';g.fillText('♥'.repeat(Math.max(0,lives))+'♡'.repeat(3-Math.max(0,lives)),L+C*4-22,58);
+    g.fillStyle='rgba(255,255,255,.2)';g.fillRect(L+8,78,C*4-16,6);g.fillStyle=`hsl(${hue+60},95%,60%)`;g.fillRect(L+8,78,(C*4-16)*idx/S.notes.length,6);
+    if(combo>=10){g.textAlign='center';g.font='900 30px system-ui';g.fillStyle=`hsl(${hue+40},90%,48%)`;g.fillText(combo+' KOMBO!',W/2,120)}
+  }
+}
+cv.addEventListener('pointerdown',e=>{e.preventDefault();const k=Math.floor((e.clientX-left())/colW());if(k>=0&&k<4)tapLane(k)});
+addEventListener('keydown',e=>{const k=['KeyD','KeyF','KeyJ','KeyK'].indexOf(e.code);if(k>=0&&!e.repeat)tapLane(k)});
+$('play').onclick=$('next').onclick=$('retry').onclick=start;
+$('first').onclick=()=>{save.level=1;delete save.run;persist();start()};
+document.querySelectorAll('.home').forEach(b=>b.onclick=menu);
+const label=()=>$('mute').textContent='Ses: '+(save.mute?'Kapalı':'Açık');
+$('mute').onclick=()=>{save.mute=!save.mute;persist();label()};
+let last=performance.now();
+function loop(now){const dt=document.hidden?0:Math.min(.033,(now-last)/1000);last=now;update(dt);draw();requestAnimationFrame(loop)}
+/* switching apps pauses; the next tap carries on */
+addEventListener('visibilitychange',()=>{if(document.hidden&&state==='play'){state='ready';scroll=idx;keep()}});
+addEventListener('pagehide',keep);
+label();menu();requestAnimationFrame(loop);
+</script>
+</body>
+</html>
